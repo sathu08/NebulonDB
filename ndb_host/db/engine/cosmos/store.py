@@ -871,6 +871,117 @@ class NebulonCosmos:
                 res["_id"] = rec_dict["_id"]
             return res
 
+    def _iter_live_records(self, target_segment: str):
+        """Yield live record dicts for one segment (memtable first, then disk).
+
+        Single implementation shared by ``read_all`` and ``count_live`` so
+        a reported count can never diverge from what a read returns.
+        Callers must hold ``self._lock`` while consuming it.
+        """
+        memtable = self.memtable
+
+        # ── fast path 1: memtable (in-memory, zero disk I/O) ──
+        for key, payload in memtable.items():
+            if isinstance(key, tuple):
+                t, rec_id = key
+                if t != target_segment:
+                    continue
+            else:
+                rec_id = key
+                t = target_segment
+                if target_segment != "_main":
+                    continue
+                if (t, rec_id) in memtable:
+                    continue
+            rec_dict = decode_object(payload)
+            if rec_dict.get("_deleted", False):
+                continue
+            if rec_dict.get("_segment", t) != target_segment:
+                continue
+            yield rec_dict
+
+        # ── fast path 2: one sequential scan per segment ────
+        # `latest` is the authority on which (segment_id, offset) holds the
+        # newest version; memtable always wins over disk.
+        live_locations = {
+            (e.segment_id, e.offset)
+            for e in self.latest.values()
+            if e.segment_id in self.segment_info
+        }
+        mem_ids = set()
+        for key in memtable:
+            mem_ids.add(key[1] if isinstance(key, tuple) else key)
+
+        for fname in list(self.manifest):
+            seg_path = self.seg_dir / fname
+            try:
+                seg_id = int(fname.split("_")[1].split(".")[0])
+            except (IndexError, ValueError):
+                continue
+            info = self.segment_info.get(seg_id)
+            if not info:
+                continue
+            count = info.get("count", 0)
+            compressed = info.get("compressed", self.compress_segments)
+            bf = info.get("bf")
+            bf_size = len(bf.to_bytes()) if bf else 0
+            # A manifest entry whose file is missing must not fail the
+            # whole read. Skip it so healthy segments still return data.
+            # Use the checker script to reconcile.
+            try:
+                data_offset = self._get_segment_data_offset(seg_path, bf_size)
+            except FileNotFoundError:
+                from utils.logger import NebulonDBLogger as _L
+                _L().get_logger().warning(
+                    "read_all: manifest entry missing file, skipping: %s", seg_path)
+                continue
+            except OSError:
+                from utils.logger import NebulonDBLogger as _L
+                _L().get_logger().warning(
+                    "read_all: I/O error probing segment, skipping: %s", seg_path)
+                continue
+
+            try:
+                payloads = _reader_mod.scan_segment_payloads(
+                    seg_path=seg_path,
+                    data_offset=data_offset,
+                    count=count,
+                    compressed=compressed,
+                    record_header_size=self.record_header_size,
+                    record_header_format=self.record_header_format,
+                )
+            except FileNotFoundError:
+                from utils.logger import NebulonDBLogger as _L
+                _L().get_logger().warning(
+                    "read_all: segment disappeared mid-read, skipping: %s", seg_path)
+                continue
+            except OSError:
+                from utils.logger import NebulonDBLogger as _L
+                _L().get_logger().warning(
+                    "read_all: I/O error scanning segment, skipping: %s", seg_path)
+                continue
+            for offset, payload in payloads:
+                if (seg_id, offset) not in live_locations:
+                    continue
+                try:
+                    rec_dict = decode_object(payload)
+                except Exception as e:
+                    logger.debug("read_all: skipping undecodable record: %s", e)
+                    continue
+                if rec_dict.get("_deleted", False):
+                    continue
+                if rec_dict.get("_segment", target_segment) != target_segment:
+                    continue
+                if rec_dict.get("_id") in mem_ids:
+                    continue
+                yield rec_dict
+
+    def count_live(self, segment: str | None = None) -> int:
+        """Exact live-record count for a segment (same predicate as reads)."""
+        target_segment = segment or "_main"
+        with self._lock:
+            return sum(1 for _ in self._iter_live_records(target_segment))
+
     def read_all(
         self,
         segment: str | None = None,
@@ -880,103 +991,8 @@ class NebulonCosmos:
         docs = []
 
         with self._lock:
-            memtable = self.memtable
-
-            # ── fast path 1: memtable (in-memory, zero disk I/O) ──
-            for key, payload in memtable.items():
-                if isinstance(key, tuple):
-                    t, rec_id = key
-                    if segment is not None and t != segment:
-                        continue
-                else:
-                    rec_id = key
-                    t = target_segment
-                    if target_segment != "_main":
-                        continue
-                    if (t, rec_id) in memtable:
-                        continue
-                rec_dict = decode_object(payload)
-                if rec_dict.get("_deleted", False):
-                    continue
-                if rec_dict.get("_segment", t) != target_segment:
-                    continue
+            for rec_dict in self._iter_live_records(target_segment):
                 docs.append(rec_dict)
-
-            # ── fast path 2: one sequential scan per segment ────
-            # `latest` is the authority on which (segment_id, offset) holds the
-            # newest version; memtable always wins over disk.
-            live_locations = {
-                (e.segment_id, e.offset)
-                for e in self.latest.values()
-                if e.segment_id in self.segment_info
-            }
-            mem_ids = set()
-            for key in memtable:
-                mem_ids.add(key[1] if isinstance(key, tuple) else key)
-
-            for fname in list(self.manifest):
-                seg_path = self.seg_dir / fname
-                try:
-                    seg_id = int(fname.split("_")[1].split(".")[0])
-                except (IndexError, ValueError):
-                    continue
-                info = self.segment_info.get(seg_id)
-                if not info:
-                    continue
-                count = info.get("count", 0)
-                compressed = info.get("compressed", self.compress_segments)
-                bf = info.get("bf")
-                bf_size = len(bf.to_bytes()) if bf else 0
-                # F-10: a manifest entry whose file is missing must not fail
-                # the whole read. Skip it (and count it) so healthy segments
-                # still return data. Use the checker script to reconcile.
-                try:
-                    data_offset = self._get_segment_data_offset(seg_path, bf_size)
-                except FileNotFoundError:
-                    from utils.logger import NebulonDBLogger as _L
-                    _L().get_logger().warning(
-                        "read_all: manifest entry missing file, skipping: %s", seg_path)
-                    continue
-                except OSError:
-                    from utils.logger import NebulonDBLogger as _L
-                    _L().get_logger().warning(
-                        "read_all: I/O error probing segment, skipping: %s", seg_path)
-                    continue
-
-                try:
-                    payloads = _reader_mod.scan_segment_payloads(
-                        seg_path=seg_path,
-                        data_offset=data_offset,
-                        count=count,
-                        compressed=compressed,
-                        record_header_size=self.record_header_size,
-                        record_header_format=self.record_header_format,
-                    )
-                except FileNotFoundError:
-                    from utils.logger import NebulonDBLogger as _L
-                    _L().get_logger().warning(
-                        "read_all: segment disappeared mid-read, skipping: %s", seg_path)
-                    continue
-                except OSError:
-                    from utils.logger import NebulonDBLogger as _L
-                    _L().get_logger().warning(
-                        "read_all: I/O error scanning segment, skipping: %s", seg_path)
-                    continue
-                for offset, payload in payloads:
-                    if (seg_id, offset) not in live_locations:
-                        continue
-                    try:
-                        rec_dict = decode_object(payload)
-                    except Exception as e:
-                        logger.debug("read_all: skipping undecodable record: %s", e)
-                        continue
-                    if rec_dict.get("_deleted", False):
-                        continue
-                    if rec_dict.get("_segment", target_segment) != target_segment:
-                        continue
-                    if rec_dict.get("_id") in mem_ids:
-                        continue
-                    docs.append(rec_dict)
 
         if include_internal:
             return docs

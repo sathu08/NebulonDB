@@ -321,6 +321,13 @@ Work through the phases in order. Tick items as they are completed.
 - [x] Correct the HTTP status codes and update the tests (L-01). Done 2026-11-24: register 401/403/400/409 via Response, delete 401/403/404, change-pw 401/400; `test_auth.py` duplicate now expects 409. Note: verify endpoint stays 200 by design.
 - [x] Audit the storage-engine broad exception handlers (F-19). Done 2026-11-24 (full): all 119 `except Exception` triaged. Data-path silent sites fixed — `store`/`segment_writer`/`segment_reader`/`index` (rebuild skip counter in final log)/`index_manager` (8 getters)/`mesh_engine` now debug-log; compactor/WAL already count+quarantine. Verified remaining sites surface errors (route failure responses, rollback+reraise in orbit batch paths, error-collecting lists, timing fallback) or are cosmetic (TUI, logger internals, viz). Isolated suites green after the change.
 
+### Fix verification: exact segment counts (2026-11-29)
+- Reported issue: `nmd_Secrets/Authentication` listed 50 (54 at check time) while reads returned 37.
+- Root cause: `inserted` counter accumulates every write and never adjusts for superseded/deleted versions (17-row gap = revocation copies + last_used rewrites + deletes).
+- Fix: `count_live()` shares `read_all`'s predicate (cannot diverge); `list_segment` shows `live` with `inserted` as tooltip; rows show `_id` plus domain-id chip (username/unique_id/token_id).
+- Live proof on fresh store: 5 inserts + 1 delete -> list shows `live: 4`, get_data returns ids [1,2,4,5].- Full suite green: live 75, isolated 60 (incl. new `test_live_counts.py`, 5 tests).
+- Note: pre-existing `POST /segment/update_records` 500 on cosmos stores (`ComosDBManager` has no `update_vec`) observed during verification — left untouched, needs its own fix.
+
 ### Phase 4: Verification
 - [x] Isolated config tests pass on Mac (2026-11-24): `uv sync --python 3.10` slim core, `pytest unittest/test_server_config.py` 8 passed; runtime checks (singleton, regex, CORS, deny-by-default) pass. Note: `nebulondb.cfg` was rewritten for Mac (`nebulondb_home` now Mac path, comments dropped by ConfigParser — back it up before WSL use).
 - [x] Fixed `conftest.py` import-time crash (2026-11-24): missing live creds now skip live tests instead of breaking isolated runs.

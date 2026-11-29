@@ -108,6 +108,10 @@ class ComosDBManager:
             return records[:limit]
         return records
 
+    def count_live(self, segment: str) -> int:
+        """Exact live-record count (same predicate as reads)."""
+        return self._db.count_live(segment=segment)
+
     def insert_data(self, segment:str, document: dict[str, Any]) -> int:
         return self._db.insert(segment, document)
 
@@ -792,15 +796,27 @@ class SegmentManager:
 
     def get_segment_metadata(self) -> list[dict[str, Any]]:
         """
-        Get full segment metadata (name, inserted count, created_at) for this corpus.
+        Get full segment metadata for this corpus.
 
-        Returns:
-            List[Dict[str, Any]]: Segment entries from the corpus metadata.
+        Each entry carries ``inserted`` (cumulative writes) and ``live``
+        (exact live-record count, same predicate as reads; falls back to
+        ``inserted`` when the backend cannot count, e.g. orbit stores).
         """
         try:
             for record in self.metadata_db.read_data(segment=self.metadata_segment, include_internal=True):
                 if record.get("corpus_name") == self.corpus_name:
-                    return [s for s in (record.get("segments") or []) if isinstance(s, dict)]
+                    entries = [dict(s) for s in (record.get("segments") or []) if isinstance(s, dict)]
+                    counter = getattr(self.db_manager, "count_live", None) if hasattr(self, "db_manager") else None
+                    if callable(counter):
+                        for entry in entries:
+                            name = entry.get("name")
+                            if not name:
+                                continue
+                            try:
+                                entry["live"] = int(counter(name))
+                            except Exception as e:
+                                logger.debug("live count failed for %s: %s", name, e)
+                    return entries
         except Exception as e:
             logger.debug("segment entries read failed: %s", e)
             return []
