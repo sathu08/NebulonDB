@@ -518,6 +518,8 @@ function formatVector(vec) {
     : `[${head}] (${vec.length} dims)`;
 }
 
+function ridOf(r) { return r.id ?? r._id ?? "—"; }
+
 function renderDataRows(records, type) {
   const body = document.getElementById("dataTableBody");
   const showVectors = state.showVectors === true;
@@ -536,7 +538,7 @@ function renderDataRows(records, type) {
         const meta = flat ? r : r.metadata;
         const lang = meta.lang ?? r.lang ?? "—";
         const type = meta.type ?? r.type ?? "—";
-        const rid = r.id ?? r._id ?? "—";
+        const rid = ridOf(r);
         const fullText = String(r.text || r.metadata?.text || "");
         // Extra fields beyond the already-displayed core columns.
         const skip = new Set(["text", "lang", "type", "id", "_id", "created_at"]);
@@ -549,7 +551,7 @@ function renderDataRows(records, type) {
         }
         return `
         <tr>
-          <td>${escapeHtml(fmt(rid))}</td>
+          <td><span class="rid-short">${escapeHtml(fmt(rid))}</span> <button class="link-btn rid-toggle" data-idx="${idx}" data-expanded="0" title="Show full record id">👁</button></td>
           <td>${textCell(fullText, idx)}</td>
           <td>
             <div class="meta-row meta-compact"><span class="meta-key">lang</span><span class="meta-value">${escapeHtml(lang)}</span><span class="meta-sep">·</span><span class="meta-key">type</span><span class="meta-value">${escapeHtml(type)}</span></div>
@@ -653,9 +655,29 @@ function textCell(fullText, idx) {
     + `<button class="link-btn text-toggle" data-idx="${idx}" data-expanded="0">Show full</button>`;
 }
 
-// Delegated toggle (tbody persists across re-renders): swaps the truncated
-// preview for the full record text held in state.dataRecords and back.
+// Delegated toggles (tbody persists across re-renders).
 document.getElementById("dataTableBody").addEventListener("click", (e) => {
+  const tbtn = e.target.closest(".rid-toggle");
+  if (tbtn) {
+    const idx = Number(tbtn.dataset.idx);
+    const rec = (state.dataRecords || [])[idx];
+    if (!rec) return;
+    const full = String(rec.id ?? rec._id ?? "—");
+    const expanded = tbtn.dataset.expanded === "1";
+    const shortEl = tbtn.parentElement && tbtn.parentElement.querySelector(".rid-short");
+    if (expanded) {
+      if (shortEl) shortEl.textContent = fmt(ridOf(rec));
+      tbtn.dataset.expanded = "0";
+      tbtn.textContent = "👁";
+      tbtn.title = "Show full record id";
+    } else {
+      if (shortEl) shortEl.textContent = full;
+      tbtn.dataset.expanded = "1";
+      tbtn.textContent = "🙈";
+      tbtn.title = "Show short record id";
+    }
+    return;
+  }
   const btn = e.target.closest(".text-toggle");
   if (!btn) return;
   const idx = Number(btn.dataset.idx);
