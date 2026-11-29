@@ -13,6 +13,7 @@ import threading
 from api import create_app
 from contextlib import asynccontextmanager
 
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -63,6 +64,19 @@ class NoCacheAssetsMiddleware(BaseHTTPMiddleware):
 app.add_middleware(NoCacheAssetsMiddleware)
 
 app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="assets")
+
+_FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+    "<rect width='64' height='64' rx='14' fill='#0d1117'/>"
+    "<text x='32' y='43' font-family='Arial,sans-serif' font-size='36' "
+    "font-weight='bold' fill='#58a6ff' text-anchor='middle'>N</text></svg>"
+)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    """Serve the console icon (avoids 404 noise in logs and devtools)."""
+    return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
 
 # === Include route modules ===
 
