@@ -19,6 +19,7 @@ from services.user_service import get_current_user
 from utils.logger import NebulonDBLogger
 from db.index_manager import CorpusManager
 from db.index_manager import SegmentManager
+from db.index_manager import _sanitize_extras
 
 from ndb_host.db.ndb_settings import NDBConfig
 from utils.constants import ColumnPick ,NDBMeta
@@ -690,23 +691,58 @@ async def update_records(
         db = segment_manager.db_manager
 
         updated, errors = [], []
-        for rec in segment_query.records:
-            if rec.record_id is None:
-                errors.append("record_id required")
-                continue
-            vec = rec.vector
-            if vec is None and rec.text is not None:
-                vec = segment_manager.embedding_model.encode(
-                    rec.text,
-                    convert_to_numpy=True,
-                    normalize_embeddings=True,
-                ).astype("float32").tolist()
-            rid, err = db.update_vec(record_id=rec.record_id, vector=vec, metadata=rec.metadata)
-            if err:
-                errors.append(f"{rec.record_id}: {err}")
-            else:
-                updated.append(rec.record_id)
-        db.initialize_or_flush()
+        if _resolve_corpus_ndb_type(segment_query.corpus_name, segment_query.ndb_type) == NDBMeta.Type.COSMOS:
+            # Cosmos stores plain documents (no vector index): read-modify-write
+            # each record so a partial update never wipes untouched fields.
+            try:
+                existing = {
+                    r.get("_id"): r
+                    for r in db.read_data(segment_query.segment_name, include_internal=True)
+                }
+            except Exception as e:
+                _raise_durability(e)
+                logger.exception(f"Failed to read segment for update: {e}")
+                return StandardResponse(success=False, message=f"Internal server error: {str(e)}")
+            for rec in segment_query.records:
+                if rec.record_id is None:
+                    errors.append("record_id required")
+                    continue
+                cur = existing.get(rec.record_id)
+                if cur is None:
+                    errors.append(f"{rec.record_id}: not found")
+                    continue
+                merged = dict(cur)
+                if rec.text is not None:
+                    merged["text"] = rec.text
+                if isinstance(rec.metadata, dict):
+                    merged.update(_sanitize_extras(rec.metadata))
+                merged["_id"] = rec.record_id
+                merged["_segment"] = segment_query.segment_name
+                try:
+                    db.update_data(segment_query.segment_name, merged)
+                    updated.append(rec.record_id)
+                except Exception as e:
+                    _raise_durability(e)
+                    errors.append(f"{rec.record_id}: {e}")
+            db.flush()
+        else:
+            for rec in segment_query.records:
+                if rec.record_id is None:
+                    errors.append("record_id required")
+                    continue
+                vec = rec.vector
+                if vec is None and rec.text is not None:
+                    vec = segment_manager.embedding_model.encode(
+                        rec.text,
+                        convert_to_numpy=True,
+                        normalize_embeddings=True,
+                    ).astype("float32").tolist()
+                rid, err = db.update_vec(record_id=rec.record_id, vector=vec, metadata=rec.metadata)
+                if err:
+                    errors.append(f"{rec.record_id}: {err}")
+                else:
+                    updated.append(rec.record_id)
+            db.initialize_or_flush()
 
         return StandardResponse(
             success=not errors,

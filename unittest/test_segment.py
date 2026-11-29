@@ -7,7 +7,7 @@ Covers load/list/search/stats/record/mesh endpoints.
 
 import random
 import pytest
-from conftest import BASE_URL, AUTH, unique_suffix, make_dataset
+from conftest import BASE_URL, AUTH, unique_suffix, make_dataset, create_corpus, delete_corpus
 
 pytestmark = [pytest.mark.segment, pytest.mark.live]
 
@@ -355,3 +355,51 @@ def test_large_mesh_visualization(client, fresh_corpus):
 def test_large_load_empty_dataset_rejected(client, fresh_corpus):
     r = load_segment(client, fresh_corpus, seg_name(), {})
     assert r.json()["success"] is False
+
+
+def _update_records(client, corpus, records, segment="s_upd"):
+    return client.post(
+        f"{BASE_URL}/segment/update_records",
+        auth=AUTH, timeout=120,
+        json={"corpus_name": corpus, "segment_name": segment,
+              "ndb_type": "cosmos", "records": records},
+    )
+
+
+def test_cosmos_update_roundtrip_preserves_live_count(client):
+    """Regression: PUT /update_records 500'd on cosmos (update_vec)."""
+    name = f"c_upd_{unique_suffix()}"
+    assert create_corpus(client, name, "cosmos")["success"] is True
+    try:
+        assert load_segment(client, name, "s_upd", make_dataset(3)).json()["success"] is True
+        r = _update_records(client, name, [{"record_id": 1, "text": "updated text here"}])
+        body = r.json()
+        assert r.status_code == 200, body
+        assert body["success"] is True, body
+        assert body["data"]["updated"] == [1]
+        assert body["data"]["errors"] == []
+        got = client.post(
+            f"{BASE_URL}/segment/get_data", auth=AUTH, timeout=60,
+            json={"corpus_name": name, "segment_name": "s_upd", "ndb_type": "cosmos"},
+        ).json()
+        by_id = {item["_id"]: item.get("text") for item in got["data"]["records"]}
+        assert by_id[1] == "updated text here"
+        # supersede keeps the live set size: still 3 live rows
+        assert got["data"]["total_count"] == 3
+    finally:
+        delete_corpus(client, name)
+
+
+def test_cosmos_update_missing_id_reports_not_found(client):
+    name = f"c_upd_{unique_suffix()}"
+    assert create_corpus(client, name, "cosmos")["success"] is True
+    try:
+        assert load_segment(client, name, "s_upd", make_dataset(2)).json()["success"] is True
+        r = _update_records(client, name, [{"record_id": 999, "text": "ghost"}])
+        body = r.json()
+        assert r.status_code == 200, body
+        assert body["data"]["updated"] == []
+        assert body["data"]["errors"] == ["999: not found"]
+        assert "Internal server error" not in body.get("message", "")
+    finally:
+        delete_corpus(client, name)
