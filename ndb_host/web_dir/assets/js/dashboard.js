@@ -9,9 +9,14 @@ const state = {
   segmentFilter: { q: "", date: "" },
   dataRecords: [],
   showVectors: false,
+  showFullIds: false,
   dataPage: 1,
   dataPageSize: 10,
 };
+// Column display prefs persist across reloads (localStorage), per browser.
+try {
+  state.showFullIds = localStorage.getItem("ndb_show_full_ids") === "1";
+} catch (_) { /* storage unavailable */ }
 
 const els = {
   corpusList: document.getElementById("corpusList"),
@@ -551,7 +556,7 @@ function renderDataRows(records, type) {
         }
         return `
         <tr>
-          <td><span class="rid-short">${escapeHtml(fmt(rid))}</span> <button class="link-btn rid-toggle" data-idx="${idx}" data-expanded="0" title="Show full record id">👁</button></td>
+          <td>${escapeHtml(state.showFullIds ? String(r.id ?? r._id ?? "—") : fmt(rid))}</td>
           <td>${textCell(fullText, idx)}</td>
           <td>
             <div class="meta-row meta-compact"><span class="meta-key">lang</span><span class="meta-value">${escapeHtml(lang)}</span><span class="meta-sep">·</span><span class="meta-key">type</span><span class="meta-value">${escapeHtml(type)}</span></div>
@@ -635,6 +640,32 @@ document.getElementById("showVectors").addEventListener("change", (e) => {
   }
 });
 
+// Column settings (⚙ next to the paging info): per-browser prefs.
+(function initColumnSettings() {
+  const btn = document.getElementById("colSettingsBtn");
+  const panel = document.getElementById("colSettingsPanel");
+  const chk = document.getElementById("colFullIdChk");
+  if (!btn || !panel || !chk) return;
+  chk.checked = state.showFullIds === true;
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    panel.style.display = panel.style.display === "none" ? "block" : "none";
+  });
+  document.addEventListener("click", (e) => {
+    if (panel.style.display !== "none" && !panel.contains(e.target) && e.target !== btn && !btn.contains(e.target)) {
+      panel.style.display = "none";
+    }
+  });
+  chk.addEventListener("change", () => {
+    state.showFullIds = chk.checked === true;
+    try { localStorage.setItem("ndb_show_full_ids", state.showFullIds ? "1" : "0"); } catch (_) { /* storage unavailable */ }
+    if ((state.dataRecords || []).length) {
+      const corpus = state.corpora.find((c) => c.name === state.selectedCorpus) || {};
+      renderDataRows(state.dataRecords, corpus.type || "orbit");
+    }
+  });
+})();
+
 // Vectors exist only on ORBIT rows — the toggle is hidden for cosmos corpora.
 function updateVectorsToggle() {
   const wrap = document.getElementById("vectorsToggleWrap");
@@ -655,29 +686,9 @@ function textCell(fullText, idx) {
     + `<button class="link-btn text-toggle" data-idx="${idx}" data-expanded="0">Show full</button>`;
 }
 
-// Delegated toggles (tbody persists across re-renders).
+// Delegated toggle (tbody persists across re-renders): swaps the truncated
+// preview for the full record text held in state.dataRecords and back.
 document.getElementById("dataTableBody").addEventListener("click", (e) => {
-  const tbtn = e.target.closest(".rid-toggle");
-  if (tbtn) {
-    const idx = Number(tbtn.dataset.idx);
-    const rec = (state.dataRecords || [])[idx];
-    if (!rec) return;
-    const full = String(rec.id ?? rec._id ?? "—");
-    const expanded = tbtn.dataset.expanded === "1";
-    const shortEl = tbtn.parentElement && tbtn.parentElement.querySelector(".rid-short");
-    if (expanded) {
-      if (shortEl) shortEl.textContent = fmt(ridOf(rec));
-      tbtn.dataset.expanded = "0";
-      tbtn.textContent = "👁";
-      tbtn.title = "Show full record id";
-    } else {
-      if (shortEl) shortEl.textContent = full;
-      tbtn.dataset.expanded = "1";
-      tbtn.textContent = "🙈";
-      tbtn.title = "Show short record id";
-    }
-    return;
-  }
   const btn = e.target.closest(".text-toggle");
   if (!btn) return;
   const idx = Number(btn.dataset.idx);
