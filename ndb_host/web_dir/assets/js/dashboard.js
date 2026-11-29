@@ -538,14 +538,6 @@ function renderDataRows(records, type) {
         const type = meta.type ?? r.type ?? "—";
         const rid = r.id ?? r._id ?? "—";
         const fullText = String(r.text || r.metadata?.text || "");
-        // Domain id chip: identity/token rows carry their business key
-        // inside the JSON text — surface it next to the backend row id.
-        let domainId = "";
-        try {
-          const parsed = typeof fullText === "string" && fullText.trim().startsWith("{") ? JSON.parse(fullText) : null;
-          const candidate = parsed && (parsed.username || parsed.unique_id || parsed.token_id || parsed.name);
-          if (candidate) domainId = String(candidate);
-        } catch (_) { /* plain text rows: no domain id */ }
         // Extra fields beyond the already-displayed core columns.
         const skip = new Set(["text", "lang", "type", "id", "_id", "created_at"]);
         const extra = {};
@@ -557,7 +549,7 @@ function renderDataRows(records, type) {
         }
         return `
         <tr>
-          <td>${escapeHtml(fmt(rid))}${domainId ? `<div class="meta-row meta-compact"><span class="meta-key">id</span><span class="meta-value">${escapeHtml(domainId)}</span></div>` : ""}</td>
+          <td>${escapeHtml(fmt(rid))}</td>
           <td>${textCell(fullText, idx)}</td>
           <td>
             <div class="meta-row meta-compact"><span class="meta-key">lang</span><span class="meta-value">${escapeHtml(lang)}</span><span class="meta-sep">·</span><span class="meta-key">type</span><span class="meta-value">${escapeHtml(type)}</span></div>
