@@ -13,7 +13,7 @@ import threading
 from api import create_app
 from contextlib import asynccontextmanager
 
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -74,8 +74,11 @@ _FAVICON_SVG = (
 
 
 @app.get("/favicon.ico", include_in_schema=False)
-async def favicon() -> Response:
+async def favicon():
     """Serve the console icon (avoids 404 noise in logs and devtools)."""
+    logo = WEB_DIR / "assets" / "img" / "ndb-logo.png"
+    if logo.exists():
+        return FileResponse(logo, media_type="image/png")
     return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
 
 # === Include route modules ===

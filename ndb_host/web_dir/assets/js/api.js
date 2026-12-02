@@ -17,7 +17,7 @@ function resolveApiHost() {
 
 async function initApiConfig() {
   try {
-    const resp = await fetch(API_BASE + CONFIG_PATH);
+    const resp = await fetch(API_BASE + CONFIG_PATH, { headers: { ...getAuthHeader() } });
     if (!resp.ok) return;
     const data = await resp.json();
     const server = data.server || {};
@@ -39,7 +39,7 @@ async function applyConfigToBase(base) {
   const candidate = String(base || "").replace(/\/+$/, "");
   if (!candidate) return API_BASE;
   try {
-    const resp = await fetch(candidate + CONFIG_PATH);
+    const resp = await fetch(candidate + CONFIG_PATH, { headers: { ...getAuthHeader() } });
     if (!resp.ok) return candidate;
     const data = await resp.json();
     let hostname = "127.0.0.1";

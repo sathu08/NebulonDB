@@ -188,6 +188,9 @@ function renderCorpusList() {
 function selectCorpus(name) {
   state.selectedCorpus = name;
   state.selectedSegment = null;
+  state.dataRecords = [];
+  state.dataPage = 1;
+  updateColumnsState();
   state.segmentFilter = { q: "", date: "" };
   state.showVectors = false;
   const searchInput = document.getElementById("segmentSearch");
@@ -369,7 +372,7 @@ function renderSegmentRows() {
         <td title="${s.inserted ?? "—"} total writes">${fmt(s.live ?? s.inserted)}</td>
         <td class="muted">${fmtDate(s.created_at)}</td>
         <td>
-          <div class="flex" style="gap:8px;">
+          <div class="flex segment-actions" style="gap:8px; flex-wrap:wrap;">
             <button class="btn btn-ghost btn-sm view-btn" data-segment="${escapeHtml(s.name || "")}">View data</button>
             <button class="btn btn-ghost btn-sm mesh-btn" data-segment="${escapeHtml(s.name || "")}" ${meshAttr}>Mesh visual</button>
             <button class="btn btn-ghost btn-sm rel-btn" data-segment="${escapeHtml(s.name || "")}" ${meshAttr}>Relationships</button>
@@ -416,6 +419,7 @@ async function selectSegment(segmentName) {
   if (dataWrap) dataWrap.style.display = "none";
   if (dataPagination) dataPagination.style.display = "none";
   if (dataMsg) dataMsg.textContent = "";
+  updateColumnsState();
   els.segmentView.style.display = "block";
   els.segmentName.textContent = segmentName;
   els.loadSegmentBtn.style.display = "block";
@@ -437,6 +441,12 @@ async function loadStats(corpusName, segmentName) {
       { label: "Space", value: stats.space },
       { label: "Deleted", value: stats.deleted_ratio },
     ];
+    if ((stats.quarantine_stamps ?? 0) > 0 || (stats.quarantine_bytes ?? 0) > 0) {
+      items.push(
+        { label: "Quarantine", value: stats.quarantine_stamps },
+        { label: "Quarantined bytes", value: stats.quarantine_bytes },
+      );
+    }
     els.statsGrid.innerHTML = items
       .map((it) => `
         <div class="stat-card">
@@ -488,6 +498,8 @@ async function loadData() {
   if (limitInput) limitInput.value = String(limit);
   msg.textContent = "Loading records...";
   wrap.style.display = "none";
+  const colBtn = document.getElementById("colSettingsBtn");
+  if (colBtn) { colBtn.disabled = true; colBtn.classList.add("disabled"); }
   const pagination = document.getElementById("dataPagination");
   if (pagination) pagination.style.display = "none";
   try {
@@ -510,6 +522,7 @@ async function loadData() {
     wrap.style.display = "none";
     if (pagination) pagination.style.display = "none";
     msg.textContent = err.message;
+    updateColumnsState();
   }
 }
 
@@ -524,6 +537,27 @@ function formatVector(vec) {
 }
 
 function ridOf(r) { return r.id ?? r._id ?? "—"; }
+
+function fmtShortId(value) {
+  const s = String(value ?? "—");
+  if (s === "—" || s.length <= 12) return s;
+  return s.slice(0, 6) + "…" + s.slice(-4);
+}
+
+function idCell(rid, showFull, raw) {
+  const full = String(rid ?? "—");
+  const hasRealId = raw && (raw.id !== undefined || raw._id !== undefined);
+  if (full === "—" || !hasRealId) {
+    return `<span class="muted">—</span>`;
+  }
+  if (showFull) {
+    const label = raw._id !== undefined ? "_id" : "id";
+    return `<code title="full record ${label}: ${escapeHtml(full)}" style="word-break:break-all;color:var(--accent);font-size:12px;">${escapeHtml(full)}</code><div class="muted small" style="margin-top:2px;">${label}</div>`;
+  }
+  const short = fmtShortId(full);
+  if (short === full) return `<span title="short display id (full: ${escapeHtml(full)})">${escapeHtml(short)}</span>`;
+  return `<span title="full: ${escapeHtml(full)}" style="word-break:break-all;">${escapeHtml(short)}</span>`;
+}
 
 function renderDataRows(records, type) {
   const body = document.getElementById("dataTableBody");
@@ -554,18 +588,28 @@ function renderDataRows(records, type) {
         if (showVectors && Array.isArray(r.vector) && r.vector.length) {
           extra.vector = formatVector(r.vector);
         }
+        const showId = state.showFullIds && (r.id !== undefined || r._id !== undefined);
         return `
         <tr>
-          <td>${escapeHtml(state.showFullIds ? String(r.id ?? r._id ?? "—") : fmt(rid))}</td>
+          <td>${idx + 1}</td>
           <td>${textCell(fullText, idx)}</td>
           <td>
-            <div class="meta-row meta-compact"><span class="meta-key">lang</span><span class="meta-value">${escapeHtml(lang)}</span><span class="meta-sep">·</span><span class="meta-key">type</span><span class="meta-value">${escapeHtml(type)}</span></div>
+            <div class="meta-row meta-compact"><span class="meta-key">lang</span><span class="meta-value">${escapeHtml(lang)}</span><span class="meta-sep">·</span><span class="meta-key">type</span><span class="meta-value">${escapeHtml(type)}</span>${showId ? `<span class="meta-sep">·</span><span class="meta-key">_id</span><span class="meta-value">${escapeHtml(String(rid))}</span>` : ``}</div>
             ${renderSearchMeta(extra)}
           </td>
         </tr>`;
       })
       .join("");
   updateDataPagination();
+}
+
+function updateColumnsState() {
+  const btn = document.getElementById("colSettingsBtn");
+  if (!btn) return;
+  const hasData = (state.dataRecords || []).length > 0;
+  btn.disabled = !hasData;
+  btn.classList.toggle("disabled", !hasData);
+  btn.title = hasData ? "Table columns" : "Load data with Get records to enable columns";
 }
 
 function updateDataPagination() {
@@ -579,6 +623,7 @@ function updateDataPagination() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   if (!total) {
     pagination.style.display = "none";
+    updateColumnsState();
     return;
   }
   pagination.style.display = "flex";
@@ -589,6 +634,7 @@ function updateDataPagination() {
   }
   if (prevBtn) prevBtn.disabled = state.dataPage <= 1;
   if (nextBtn) nextBtn.disabled = state.dataPage >= totalPages;
+  updateColumnsState();
 }
 
 document.getElementById("getDataBtn").addEventListener("click", loadData);

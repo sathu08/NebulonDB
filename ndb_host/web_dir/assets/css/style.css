@@ -88,14 +88,19 @@ a {
   height: 64px;
   margin: 0 auto 16px;
   border-radius: 18px;
-  background: linear-gradient(135deg, var(--primary), var(--accent));
+  background: #0d1117;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 28px;
-  font-weight: 800;
-  color: #fff;
+  overflow: hidden;
   box-shadow: 0 8px 24px rgba(99, 102, 241, 0.5);
+}
+
+.login-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .login-head h1 {
@@ -369,12 +374,19 @@ a {
   width: 40px;
   height: 40px;
   border-radius: 12px;
-  background: linear-gradient(135deg, var(--primary), var(--accent));
+  background: #0d1117;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 800;
-  color: #fff;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.brand-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .brand-name {
@@ -940,6 +952,16 @@ tbody tr:last-child td {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+#corpusActions {
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.segment-actions {
+  flex-wrap: wrap;
 }
 
 .mt-16 {
