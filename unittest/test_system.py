@@ -27,10 +27,12 @@ def test_config_returns_host_port_url(client):
     assert "host" in body["server"]
     assert "port" in body["server"]
     assert "url" in body["server"]
-    assert body["server"]["port"] == 6969
+    # Port follows the server under test (6969 live, snapshot port under P7-1).
+    from urllib.parse import urlparse as _urlparse
+    assert body["server"]["port"] == _urlparse(BASE_URL).port
 
 
-def test_config_works_without_auth(client):
+def test_config_rejects_without_auth(client):
     # F-12: config read requires authentication.
     r = client.get(f"{BASE_URL}/dashboard/config", timeout=30)
     assert r.status_code == 401

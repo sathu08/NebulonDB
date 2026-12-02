@@ -52,6 +52,14 @@ def start_server(cfg: NDBConfig, foreground: bool = False) -> bool:
         logger.info("nebulondb --create-user")
         return False
 
+    # P6-1 hard check: a different (non-owner) OS user gets a clear
+    # permission error here instead of obscure failures after launch.
+    try:
+        cfg.assert_runtime_writable()
+    except PermissionError as e:
+        logger.error("%s", e)
+        return False
+
     # Handle stale PID file
     if NEBULONDB_PID_FILE.exists():
         pid = _pid_file_pid(NEBULONDB_PID_FILE)
@@ -239,6 +247,14 @@ def create_user(
     """Create a user. Prompts interactively when arguments are omitted."""
     if is_initialized(cfg):
         logger.info("System already initialized. Users exist.")
+        return False
+
+    # P6-1 hard check: creating a user the server process could never read
+    # back (wrong OS user / read-only tree) must fail here, not silently.
+    try:
+        cfg.assert_runtime_writable()
+    except PermissionError as e:
+        logger.error("%s", e)
         return False
 
     if username is None:

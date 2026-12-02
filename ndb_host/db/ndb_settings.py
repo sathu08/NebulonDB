@@ -8,21 +8,14 @@ This module handles configuration settings for the NDB API.
 
 import os
 import shutil
-import base64
 import contextlib
 import sys
 import tempfile
 
-import json
-import zipfile
-import tempfile
-
-from io import BytesIO
 from pathlib import Path
 from string import Template
 
 from configparser import ConfigParser
-from cryptography.fernet import Fernet
 
 from platformdirs import user_cache_dir
 
@@ -67,6 +60,12 @@ class NDBConfig:
         # Resolve the key without touching the filesystem beyond env/cwd.
         if config_path is None:
             neb_home = os.environ.get('NEBULONDB_HOME', os.getcwd())
+            if 'NEBULONDB_HOME' not in os.environ:
+                logger.warning(
+                    "NEBULONDB_HOME is not set; using current directory %s. "
+                    "Set NEBULONDB_HOME explicitly to avoid picking up another folder's config.",
+                    os.getcwd(),
+                )
             key = str((Path(neb_home) / "nebulondb.cfg").resolve())
         else:
             key = str(Path(config_path).resolve())
@@ -97,6 +96,17 @@ class NDBConfig:
             # Drop the cached singleton entry so a later retry can succeed.
             type(self)._instances.pop(str(self.config_path), None)
             raise FileNotFoundError(f"Config file not found: {self.config_path}")
+        if not os.access(self.config_path, os.R_OK):
+            # ConfigParser.read() silently swallows this and the failure
+            # surfaces later as a misleading "Missing required section".
+            # Fail fast instead (P6-1 hard check): a group/non-owner OS user
+            # hitting a 600 config gets a permission error, not a KeyError.
+            type(self)._instances.pop(str(self.config_path), None)
+            raise PermissionError(
+                f"Config file exists but is not readable by this OS user: {self.config_path}. "
+                f"Run the server as the file owner, or fix ownership/permissions "
+                f"(e.g. chown $(whoami) '{self.config_path}' / chmod 600 '{self.config_path}')."
+            )
 
         # F-15: same-path constructions share one object; re-init refreshes it.
         if getattr(self, "_ndb_initialized", False) and getattr(self, "_config", None) is not None:
@@ -112,7 +122,6 @@ class NDBConfig:
 
         self._validate_sections()
         self._apply_env_override()
-        self._load_environment()
         self._load_paths()
         self._load_logging()
         self._load_search_config()
@@ -139,7 +148,6 @@ class NDBConfig:
         self._config = cfg
         self._validate_sections()
         self._apply_env_override()
-        self._load_environment()
         self._load_paths()
         self._load_logging()
         self._load_search_config()
@@ -185,19 +193,96 @@ class NDBConfig:
                     if Path(tmp).exists() and Path(tmp).resolve() != self.config_path:
                         os.remove(tmp)
 
+    def _write_key(self, section: str, key: str, value: str) -> None:
+        """Update one key in the config file in place, preserving comments.
+
+        F-13: ``ConfigParser.write`` drops every comment, so routine runtime
+        updates (env override, key generation, cache migration) used to wipe
+        hand-written notes. This edits only the target line — or appends it
+        to the section when absent — and swaps the file atomically
+        (tmp + ``os.replace`` + 600). Falls back to a full ``_write()`` when
+        the value spans lines or the section/key cannot be located textually.
+        The in-memory ``_config`` is always updated first, so state stays
+        consistent even if the file write fails (callers log a warning).
+        """
+        self._config.set(section, key, value)
+        if "\n" in value or "\r" in value:
+            self._write()
+            return
+        try:
+            text = self.config_path.read_text(encoding=AuthenticationConfig.ENCODING)
+        except OSError:
+            raise
+        lines = text.splitlines(keepends=True)
+        want_sec = section.strip().lower()
+        want_key = key.strip().lower()
+        in_sec = False
+        sec_idx = -1
+        next_sec_idx = -1
+        patched = False
+        for i, line in enumerate(lines):
+            s = line.strip()
+            if s.startswith("[") and s.endswith("]") and len(s) > 2:
+                if in_sec and next_sec_idx == -1:
+                    next_sec_idx = i
+                name = s[1:-1].strip().lower()
+                in_sec = name == want_sec
+                if in_sec and sec_idx == -1:
+                    sec_idx = i
+                continue
+            if not in_sec or patched:
+                continue
+            if not s or s.startswith(("#", ";")):
+                continue
+            for sep in ("=", ":"):
+                if sep not in line:
+                    continue
+                k, _, _v = line.partition(sep)
+                if k.strip().lower() == want_key:
+                    eol = "\r\n" if line.endswith("\r\n") else "\n"
+                    lines[i] = f"{k}{sep} {value}{eol}"
+                    patched = True
+                    break
+        if not patched:
+            if sec_idx == -1:
+                self._write()
+                return
+            insert_at = next_sec_idx if next_sec_idx != -1 else len(lines)
+            lines.insert(insert_at, f"{key} = {value}\n")
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(
+                dir=str(self.config_path.parent),
+                prefix=self.config_path.name + ".",
+                suffix=".tmp",
+            )
+            with os.fdopen(fd, "w", encoding=AuthenticationConfig.ENCODING) as f:
+                f.writelines(lines)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    logger.warning("Config fsync failed for %s", self.config_path)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.config_path)
+        finally:
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    if Path(tmp).exists() and Path(tmp).resolve() != self.config_path:
+                        os.remove(tmp)
+
     def _check_secure_permissions(self) -> None:
         """F-05: warn when the config or secrets dir is group/other-accessible.
 
-        The config holds NEBULONDB_MASTER_KEY in plaintext; Storage/Secrets
-        holds the encrypted user store. Both should be owner-only (600/700).
-        This check only warns — use chmod 600 / 700 to fix.
+        The config and Storage/Secrets (plaintext user store + corpus
+        metadata; passwords only as bcrypt hashes) should be owner-only
+        (600/700). This check only warns — use chmod 600 / 700 to fix.
         """
         try:
             mode = self.config_path.stat().st_mode
             if mode & 0o077:
                 logger.warning(
-                    "Insecure permissions on %s (%o): run 'chmod 600 %s'. "
-                    "The file contains NEBULONDB_MASTER_KEY in plaintext.",
+                    "Insecure permissions on %s (%o): run 'chmod 600 %s'.",
                     self.config_path, mode & 0o777, self.config_path,
                 )
         except OSError:
@@ -215,8 +300,43 @@ class NDBConfig:
         except OSError:
             pass
 
+    def assert_runtime_writable(self) -> None:
+        """P6-1 hard check: fail fast when this OS user cannot run the server.
+
+        Called by server start and user creation (not by plain config loads,
+        so read-only tools like ``check_manifest`` keep working). Raises
+        ``PermissionError`` listing every unwritable location instead of
+        failing later with obscure errors (missing-section KeyError, WAL
+        write failures, silently lost users).
+        """
+        problems: list[str] = []
+        if not os.access(self.config_path, os.W_OK):
+            problems.append(
+                f"config file not writable: {self.config_path} "
+                f"(run as the file owner, or chown/chmod 600 it)"
+            )
+        targets = (
+            ("Storage", getattr(self, "NEBULONDB_STORAGE_PATH", None)),
+            ("logs", getattr(self, "NEBULONDB_LOG_PATH", None)),
+        )
+        for label, p in targets:
+            if p is None:
+                continue
+            p = Path(p)
+            probe = p if p.exists() else p.parent
+            if not (os.access(probe, os.W_OK | os.X_OK)):
+                problems.append(
+                    f"{label} dir not writable: {p} "
+                    f"(run as the directory owner, or fix ownership/permissions)"
+                )
+        if problems:
+            raise PermissionError(
+                "NebulonDB cannot run as this OS user (permission denied): "
+                + "; ".join(problems)
+            )
+
     def _validate_sections(self):
-            required_sections = ['paths','vector', 'hnsw', 'server', 'environment']
+            required_sections = ['paths','vector', 'hnsw', 'server']
             for section in required_sections:
                 if section not in self._config:
                     raise KeyError(f"Missing required section: '{section}' in config file.")
@@ -224,30 +344,14 @@ class NDBConfig:
             if 'NEBULONDB_HOME' not in self._config['paths']:
                 raise KeyError("Missing 'NEBULONDB_HOME' in [paths] section.")
 
-            if 'NEBULONDB_MASTER_KEY' not in self._config['environment']:
-                raise KeyError("Missing 'NEBULONDB_MASTER_KEY' in [environment] section.")
-
     def _apply_env_override(self):
-        updated = False
-
-        # Override NEBULONDB_HOME
+        # Override NEBULONDB_HOME (F-13: in-place edit preserves comments).
         env_home = os.environ.get('NEBULONDB_HOME')
         if env_home and self._config.get('paths', 'NEBULONDB_HOME') != env_home:
-            self._config.set('paths', 'NEBULONDB_HOME', env_home)
-            updated = True
-
-        # Ensure NEBULONDB_MASTER_KEY exists
-        env_master_key = os.environ.get('NEBULONDB_MASTER_KEY')
-        cfg_master_key = self._config.get('environment', 'NEBULONDB_MASTER_KEY', fallback='')
-
-        if not env_master_key and not cfg_master_key:
-            generated = Fernet.generate_key().decode()
-            logger.warning("NEBULONDB_MASTER_KEY not found; generated new key.")
-            self._config.set('environment', 'NEBULONDB_MASTER_KEY', generated)
-            updated = True
-
-        if updated:
-            self._write()
+            try:
+                self._write_key('paths', 'NEBULONDB_HOME', env_home)
+            except OSError:
+                logger.warning("Could not write back NEBULONDB_HOME to %s", self.config_path)
 
     # ------------------------------
     # Load Config Sections
@@ -278,21 +382,74 @@ class NDBConfig:
         self.NEBULONDB_PID_FILE = self.NEBULONDB_HOME / NDBMeta.Paths.PID_FILE
         self.NEBULONDB_WEB_DIR =  self.NEBULONDB_HOME / NDBMeta.Paths.WEB_DIR
 
-    def _load_environment(self):
-        self.ENVIRONMENT_MASTER_KEY = self._config.get('environment', 'NEBULONDB_MASTER_KEY')
-        self.KEYRING_ENABLED = self._config.getboolean('environment', 'NEBULONDB_KEYRING_ENABLED', fallback=False)
-        self.KEYRING_SERVICE = self._config.get('environment', 'NEBULONDB_KEYRING_SERVICE', fallback='')
-
     def _load_llm(self):
         self.NEBULONDB_DEFAULT_MODE = self._config.getboolean('llm', 'NEBULONDB_DEFAULT_MODE', fallback=False)
 
-        cache_dir = Path(self._config.get('llm', 'NEBULONDB_MODEL_CACHE_DIR', fallback=''))
-        if not cache_dir or not cache_dir.exists():
-            # F-13/F-14: use the platform cache dir in memory without
-            # rewriting nebulondb.cfg on every start on a new machine.
-            cache_dir = str(Path(user_cache_dir(self.APP_NAME)))
+        raw = self._config.get('llm', 'NEBULONDB_MODEL_CACHE_DIR', fallback='')
+        # Expand ~ and $VARS so example values like ~/.cache/NebulonDB work.
+        expanded = os.path.expandvars(os.path.expanduser(raw.strip())) if raw else ''
+        configured = Path(expanded) if expanded else None
 
-        self.NEBULONDB_MODEL_CACHE_DIR = cache_dir
+        # Env override wins (same pattern as NEBULONDB_HOME in _apply_env_override).
+        env_cache = os.environ.get('NEBULONDB_MODEL_CACHE_DIR')
+        if env_cache:
+            effective = str(Path(os.path.expandvars(os.path.expanduser(env_cache.strip()))))
+        elif configured is None or not configured.exists():
+            # One-time migrate (Option A): stale /home/<other-user>/... or
+            # missing dir -> platform cache dir, then write back so the
+            # file stops lying. Old weights are moved, not re-downloaded.
+            effective = str(Path(user_cache_dir(getattr(self, 'APP_NAME', None) or 'NebulonDB')))
+            try:
+                Path(effective).mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                raise PermissionError(
+                    f"Model cache dir '{effective}' cannot be created (permission denied): {e}. "
+                    f"Fix: mkdir -p '{effective}' with write access, or set "
+                    f"NEBULONDB_MODEL_CACHE_DIR to a writable path."
+                ) from e
+            if configured is not None and configured.exists() and configured.resolve() != Path(effective).resolve():
+                try:
+                    for item in configured.iterdir():
+                        dest = Path(effective) / item.name
+                        if dest.exists():
+                            continue
+                        shutil.move(str(item), str(dest))
+                except OSError:
+                    logger.warning("Could not migrate model cache %s -> %s; models will re-download.",
+                                   configured, effective)
+            try:
+                self._write_key('llm', 'nebulondb_model_cache_dir', effective)
+            except OSError:
+                logger.warning("Could not write back model cache dir to %s", self.config_path)
+            logger.warning("Model cache dir %s missing; migrated to %s (written back one-time).",
+                           configured if configured is not None else raw, effective)
+        else:
+            effective = str(configured)
+            # Normalize ~-style values to absolute once so `cat cfg` is truthful.
+            if raw.strip() != effective:
+                try:
+                    self._write_key('llm', 'nebulondb_model_cache_dir', effective)
+                except OSError:
+                    logger.warning("Could not write back model cache dir to %s", self.config_path)
+
+        # Hard gate: cache must be creatable AND writable, or fail fast with
+        # a clear permission error instead of an obscure download failure later.
+        try:
+            Path(effective).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise PermissionError(
+                f"Model cache dir '{effective}' cannot be created (permission denied): {e}. "
+                f"Fix: mkdir -p '{effective}' with write access, or set "
+                f"NEBULONDB_MODEL_CACHE_DIR to a writable path."
+            ) from e
+        if not os.access(effective, os.W_OK | os.X_OK):
+            raise PermissionError(
+                f"Model cache dir '{effective}' is not writable (permission denied). "
+                f"Fix: chown/chmod it (e.g. chown -R $(whoami) '{effective}' / chmod u+rwX '{effective}'), "
+                f"or set NEBULONDB_MODEL_CACHE_DIR to a writable path."
+            )
+
+        self.NEBULONDB_MODEL_CACHE_DIR = effective
         self.NEBULONDB_EMBEDDING_MODEL = self._config.get('llm', 'NEBULONDB_EMBEDDING_MODEL')
         self.NEBULONDB_CROSS_ENCODER_MODEL = self._config.get('llm', 'NEBULONDB_CROSS_ENCODER_MODEL')
         self.NEBULONDB_EMBEDDING_BATCH_SIZE = self._config.getint('llm', 'NEBULONDB_EMBEDDING_BATCH_SIZE', fallback=0)
@@ -463,268 +620,11 @@ class NDBConfig:
     def update_model_config(self, device: str, batch_size: int, model_type: str):
         section = 'llm'
         prefix = f'NEBULONDB_{model_type.upper()}'
-        updated = False
 
         device_key = f'{prefix}_MODEL_DEVICE'
         if self._config.get(section, device_key) != device:
-            self._config.set(section, device_key, device)
-            updated = True
+            self._write_key(section, device_key, device)
 
         batch_key = f'{prefix}_BATCH_SIZE'
         if self._config.getint(section, batch_key) != batch_size:
-            self._config.set(section, batch_key, str(batch_size))
-            updated = True
-
-        if updated:
-            self._write()
-
-# ==========================================================
-#        NDBCryptoManager
-# ==========================================================
-
-class NDBCryptoManager:
-    """
-        Handles encryption, decryption, and key management for NDB files.
-        - Uses Fernet symmetric encryption for strong confidentiality.
-        - Protects per-file NDB key with a persistent master key.
-    """
-
-    def __init__(self):
-        self.config = NDBConfig()
-
-    # ------------------------------
-    # Get Master Key
-    # ------------------------------
-    def get_master_key(self):
-        """
-            Retrieve or create a persistent master key.
-            Order:
-            1. Environment variable
-            2. Config file
-            3. System keyring (if enabled)
-            4. Fallback: generate temporary key
-        """
-
-        env_key = os.environ.get("NEBULONDB_MASTER_KEY")
-        if env_key:
-            return env_key.encode()
-
-        config_key = getattr(self.config, "ENVIRONMENT_MASTER_KEY", None)
-        if config_key:
-            return config_key.encode()
-
-        # === As a last resort, generate a temporary in-memory key ===
-        logger.warning("[Warning] No valid key found — generating temporary master key.")
-
-    # ------------------------------
-    # Encrypt data
-    # ------------------------------
-    def encrypt_data(self, data: bytes) -> dict[str, str]:
-        """
-            Encrypt raw data bytes using a generated NDB key and master key.
-            Returns a JSON-safe dictionary containing Base64 strings.
-        """
-        ndb_key = Fernet.generate_key()
-        fernet_ndb = Fernet(ndb_key)
-        encrypted_data = fernet_ndb.encrypt(data)
-
-        master_key = self.get_master_key()
-        fernet_master = Fernet(master_key)
-        encrypted_ndb_key = fernet_master.encrypt(ndb_key)
-
-        return {
-            "ndb_key": base64.b64encode(encrypted_ndb_key).decode(AuthenticationConfig.ENCODING),
-            "ndb_data": base64.b64encode(encrypted_data).decode(AuthenticationConfig.ENCODING)
-        }
-
-    # ------------------------------
-    # Decrypt data
-    # ------------------------------
-    def decrypt_data(self, encrypted_content: dict):
-        """Decrypt encrypted NDB content and return the original bytes."""
-        master_key = self.get_master_key()
-        fernet_master = Fernet(master_key)
-        ndb_key = fernet_master.decrypt(
-            base64.b64decode(encrypted_content["ndb_key"].encode(AuthenticationConfig.ENCODING))
-        )
-        fernet_ndb = Fernet(ndb_key)
-        return fernet_ndb.decrypt(
-            base64.b64decode(encrypted_content["ndb_data"].encode(AuthenticationConfig.ENCODING))
-        )
-
-
-# ==========================================================
-#        NDBSafeLocker
-# ==========================================================
-
-class NDBSafeLocker:
-    """
-        Securely manages encrypted .ndb containers (zip + AES encryption).
-        Provides methods to:
-        - Encrypt folders into NDB
-        - List / read / write / delete files
-        - Extract all files
-        - Save changes securely
-    """
-
-    def __init__(self, path, force=False, delete_source=True):
-        self.config_settings = NDBConfig()
-        self.crypto_manager = NDBCryptoManager()
-        self._ndb_path = None
-        self._zip_bytes_io = None
-
-        if os.path.isdir(path):
-            ndb_file = path.rstrip('/\\') + ".ndb"
-            self._ndb_path = ndb_file
-            self._encrypt_folder_to_ndb(path, ndb_file, force=force, delete_source=delete_source)
-        elif os.path.isfile(path):
-            self._ndb_path = path
-        else:
-            raise ValueError(f"{path} is not a valid folder or file.")
-
-        self._load_ndb(self._ndb_path)
-
-    # ------------------------------
-    # Encrypt Folder → .ndb file
-    # ------------------------------
-    def _encrypt_folder_to_ndb(self, src_folder, output_file, force=False, delete_source=True):
-        """Encrypt a folder and save it as an .ndb file."""
-
-        if os.path.exists(output_file) and not force:
-            return
-
-        with tempfile.NamedTemporaryFile(delete=False) as tmp_zip:
-            tmp_zip_path = tmp_zip.name
-
-        try:
-            with zipfile.ZipFile(tmp_zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-                for root, _, files in os.walk(src_folder):
-                    for f in files:
-                        abs_path = os.path.join(root, f)
-                        rel_path = os.path.relpath(abs_path, src_folder)
-                        zipf.write(abs_path, rel_path)
-
-            with open(tmp_zip_path, 'rb') as f:
-                zip_bytes = f.read()
-
-            # Use helper to encrypt
-            ndb_content = self.crypto_manager.encrypt_data(zip_bytes)
-
-            with open(output_file, 'w', encoding=AuthenticationConfig.ENCODING) as f:
-                json.dump(ndb_content, f, ensure_ascii=False)
-
-            if delete_source:
-                shutil.rmtree(src_folder)
-
-        finally:
-            if os.path.exists(tmp_zip_path):
-                os.remove(tmp_zip_path)
-
-    # ------------------------------
-    # Load NDB into memory
-    # ------------------------------
-    def _load_ndb(self, ndb_file):
-        """Load the encrypted NDB file into memory."""
-
-        with open(ndb_file, encoding=AuthenticationConfig.ENCODING) as f:
-            content = json.load(f)
-
-        zip_bytes = self.crypto_manager.decrypt_data(content)
-        self._zip_bytes_io = BytesIO(zip_bytes)
-        self._zipfile = zipfile.ZipFile(self._zip_bytes_io, 'r')
-
-    # ------------------------------
-    # File operations
-    # ------------------------------
-    def list_files(self):
-        """List all files stored in the encrypted NDB."""
-
-        return self._zipfile.namelist()
-
-    def read_file(self, file_path, as_text=True):
-        """Read a file from the encrypted NDB."""
-
-        if file_path not in self._zipfile.namelist():
-            raise FileNotFoundError(f"{file_path} not found in NDB.")
-        data = self._zipfile.read(file_path)
-        return data.decode(AuthenticationConfig.ENCODING) if as_text else data
-
-    def write_file(self, file_path, data: bytes):
-        """Write or replace a file inside the NDB."""
-
-        temp_io = BytesIO()
-        with zipfile.ZipFile(temp_io, 'w') as zipf:
-            for f in self._zipfile.namelist():
-                if f != file_path:
-                    zipf.writestr(f, self._zipfile.read(f))
-            zipf.writestr(file_path, data)
-        self._zip_bytes_io = temp_io
-        self._zipfile = zipfile.ZipFile(self._zip_bytes_io, 'r')
-
-    def delete_file(self, file_path):
-        """Remove a file from the NDB."""
-
-        if file_path not in self._zipfile.namelist():
-            raise FileNotFoundError(f"{file_path} not found in NDB.")
-        temp_io = BytesIO()
-        with zipfile.ZipFile(temp_io, 'w') as zipf:
-            for f in self._zipfile.namelist():
-                if f != file_path:
-                    zipf.writestr(f, self._zipfile.read(f))
-        self._zip_bytes_io = temp_io
-        self._zipfile = zipfile.ZipFile(self._zip_bytes_io, 'r')
-
-    # ------------------------------
-    # Utility Additions
-    # ------------------------------
-    def extract_all(self, output_dir):
-        """Extract all files from NDB to the specified output directory."""
-
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
-        self._zipfile.extractall(output_dir)
-        logger.info(f"Extracted all files to '{output_dir}'")
-
-    def print_summary(self):
-        """logger summary of files and total compressed size."""
-
-        total_size = sum(zinfo.file_size for zinfo in self._zipfile.infolist())
-        logger.info("NDB Summary:")
-        logger.info(f" - Total Files: {len(self._zipfile.namelist())}")
-        logger.info(f" - Total Size: {total_size / 1024:.2f} KB")
-        logger.info(f" - Path: {self._ndb_path}")
-
-    # ------------------------------
-    # Save changes back
-    # ------------------------------
-    def save(self):
-        """Save all changes to the encrypted NDB file."""
-
-        if not self._ndb_path:
-            raise ValueError("No NDB path specified to save.")
-
-        self._zipfile.close()
-        self._zip_bytes_io.seek(0)  # pyright: ignore[reportOptionalMemberAccess]
-        zip_bytes = self._zip_bytes_io.read()  # pyright: ignore[reportOptionalMemberAccess]
-
-        ndb_content = self.crypto_manager.encrypt_data(zip_bytes)
-
-        with open(self._ndb_path, 'w', encoding=AuthenticationConfig.ENCODING) as f:
-            json.dump(ndb_content, f, ensure_ascii=False)
-
-
-
-    # ------------------------------
-    # Context manager
-    # ------------------------------
-    def close(self):
-        """Close the internal zipfile safely."""
-
-        if hasattr(self, '_zipfile'):
-            self._zipfile.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.close()
+            self._write_key(section, batch_key, str(batch_size))

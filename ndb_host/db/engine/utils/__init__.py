@@ -1,5 +1,6 @@
 from .config import DatabaseConfig, config_settings
 from .bloom import BloomFilter
+from .durability import platform_fsync
 from .models import IndexEntry, CompactionEntry
 from .serializer import encode_object, decode_object
 from .constants import (
@@ -36,6 +37,7 @@ __all__ = [
     "DatabaseConfig",
     "config_settings",
     "BloomFilter",
+    "platform_fsync",
     "IndexEntry",
     "CompactionEntry",
     "encode_object",

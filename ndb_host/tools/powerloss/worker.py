@@ -24,6 +24,7 @@ from typing import Any
 from pathlib import Path
 
 from ndb_host.db.engine import NebulonCosmos
+from ndb_host.db.engine.utils import platform_fsync
 from ndb_host.db.ndb_settings import NDBConfig
 
 from ndb_host.db.engine.cosmos.store import resolve_durability_mode
@@ -74,7 +75,7 @@ class Journal:
         while view:
             written = os.write(self.fd, view)
             view = view[written:]
-        os.fsync(self.fd)
+        platform_fsync(self.fd)
 
 
 # ==========================================================

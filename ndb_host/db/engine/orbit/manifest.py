@@ -15,6 +15,7 @@ import threading
 
 from pathlib import Path
 
+from db.engine.utils import platform_fsync
 from ndb_host.utils.models import load_data, save_data
 
 
@@ -39,12 +40,12 @@ class Manifest:
         tmp = self.path.with_suffix(".tmp")
         save_data({"generation": generation}, tmp)
         with open(tmp, "rb") as f:
-            os.fsync(f.fileno())
+            platform_fsync(f.fileno())
         os.replace(tmp, self.path)
         # flush directory
         try:
             fd = os.open(str(self.path.parent), os.O_RDONLY)
-            os.fsync(fd)
+            platform_fsync(fd)
             os.close(fd)
         except OSError:
             pass

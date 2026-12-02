@@ -34,6 +34,16 @@ from db.engine.utils import decode_object
 logger = NebulonDBLogger().get_logger()
 
 
+def _quarantine_preview(raw: bytes, limit: int = 200) -> str:
+    """Best-effort one-line preview of quarantined bytes (P8-1 review)."""
+    try:
+        s = bytes(raw).decode("utf-8")
+    except (UnicodeDecodeError, ValueError):
+        return "<binary>"
+    s = s.replace("\r", " ").replace("\n", " ")
+    return (s[:limit] if s.strip() else "<binary>")
+
+
 def corpus_name_for(path: Any) -> str:
     """Best-effort corpus label for log lines (never raises).
 
@@ -202,6 +212,7 @@ def compact(
     missing: list[str] = []
     unreadable: list[str] = []
     skipped_records = 0
+    skipped_payloads: list[tuple[str, int, bytes]] = []
     for fname in sorted(
         segments_to_merge,
         key=lambda x: int(x.split('_')[1].split('.')[0]),
@@ -238,7 +249,7 @@ def compact(
         except (FileNotFoundError, OSError):
             logger.warning("[%s] compaction skipped: cannot read %s",
                            corpus_name_for(seg_dir), fname)
-            skipped_invalid.append(fname)
+            unreadable.append(fname)
             continue
         with seg_path.open("rb") as f:
             f.seek(data_offset)
@@ -247,31 +258,37 @@ def compact(
                 header_data = f.read(record_header_size)
                 if len(header_data) != record_header_size:
                     skipped_records += 1
+                    skipped_payloads.append((fname, offset, bytes(header_data)))
                     break
                 stored_crc, comp_len, _ = struct.unpack(record_header_format, header_data)
                 comp_data = f.read(comp_len)
                 if len(comp_data) != comp_len:
                     skipped_records += 1
+                    skipped_payloads.append((fname, offset, bytes(comp_data)))
                     break
                 if compressed:
                     try:
                         payload = zlib.decompress(comp_data)
                     except zlib.error:
                         skipped_records += 1
+                        skipped_payloads.append((fname, offset, bytes(comp_data)))
                         continue
                 else:
                     payload = comp_data
                 if (zlib.crc32(payload) & 0xFFFFFFFF) != stored_crc:
                     skipped_records += 1
+                    skipped_payloads.append((fname, offset, bytes(comp_data)))
                     continue
                 try:
                     rec_dict = decode_object(payload)
                 except Exception:
                     skipped_records += 1
+                    skipped_payloads.append((fname, offset, bytes(payload)))
                     continue
                 rec_id = rec_dict.get("_id")
                 if rec_id is None:
                     skipped_records += 1
+                    skipped_payloads.append((fname, offset, bytes(payload)))
                     continue
                 segment = rec_dict.get("_segment") or "_main"
                 skey = (segment, rec_id)
@@ -295,6 +312,30 @@ def compact(
             ", ".join(unreadable[:5]), skipped_records,
         )
         return
+
+    # F-08/N-07: preserve the raw bytes of every skipped record so a merge
+    # never silently drops data. The merge still proceeds (live records are
+    # unaffected); the undecodable payloads are kept aside for inspection.
+    if skipped_records:
+        try:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            qdir = seg_dir.parent / "quarantine" / stamp
+            qdir.mkdir(parents=True, exist_ok=True)
+            qpath = qdir / "skipped_records.bin"
+            with qpath.open("ab") as qf:
+                for fname, offset, comp_data in skipped_payloads:
+                    preview = _quarantine_preview(comp_data).replace(":", ";")
+                    header = f"{fname}:{offset}:{len(comp_data)}:{preview}\n".encode("utf-8")
+                    qf.write(header + bytes(comp_data) + b"\n")
+            logger.warning(
+                "[%s] compaction: %d bad records preserved at %s (merge proceeds)",
+                corpus_name_for(seg_dir), skipped_records, qpath,
+            )
+        except OSError:
+            logger.exception(
+                "[%s] compaction: could not preserve %d skipped records; merge proceeds",
+                corpus_name_for(seg_dir), skipped_records,
+            )
 
     if missing:
         logger.warning(

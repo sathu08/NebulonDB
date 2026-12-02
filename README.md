@@ -128,7 +128,7 @@ ndb_host/
 │       ├── corpus.py       # create/list/delete/activate/deactivate corpus
 │       └── segment.py      # load/list/search segment + Mesh endpoints
 ├── core/
-│   ├── security.py         # bcrypt password hashing (passlib)
+│   ├── security.py         # bcrypt password hashing (direct, no passlib)
 │   ├── permissions.py      # RBAC role hierarchy checks
 │   └── model_hub.py        # embedding / cross-encoder model loading
 ├── db/

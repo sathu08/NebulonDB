@@ -18,6 +18,7 @@ import traceback
 from pathlib import Path
 
 from ndb_host.db.engine import NebulonCosmos
+from ndb_host.db.engine.utils import platform_fsync
 from ndb_host.db.ndb_settings import NDBConfig
 
 # ==========================================================
@@ -36,7 +37,7 @@ def _write_json(path: Path, payload: dict) -> None:
     with path.open("wb") as f:
         f.write(data)
         f.flush()
-        os.fsync(f.fileno())
+        platform_fsync(f.fileno())
 
 
 # ==========================================================

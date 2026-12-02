@@ -2,7 +2,8 @@
 Shared test fixtures for the NebulonDB API test suite.
 
 Tests hit the live API (server must be running on 127.0.0.1:6969).
-Authentication is HTTP Basic with user 'sathya'.
+Authentication is HTTP Basic with NEBULONDB_USERNAME / NEBULONDB_PASSWORD
+from the environment (no default credentials since F-09, 2026-11-24).
 """
 
 import os
@@ -72,7 +73,9 @@ def fresh_corpus(client):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Refuse to mix live-API and isolated-storage tests in one process.
+    """Refuse to mix live-API and isolated-storage tests in one process,
+    and refuse isolated tests from more than one file in one process
+    (each isolated module rebinds NEBULONDB_HOME at import time).
 
     Isolated tests swap ``NEBULONDB_HOME`` and import config-touching modules
     at import time, so they must run in a dedicated pytest process:
@@ -81,11 +84,19 @@ def pytest_collection_modifyitems(config, items):
         pytest unittest/test_cosmos_durability.py ...  # isolated
     """
     live = [item for item in items if "live" in item.keywords]
-    isolated = [item for item in items if "isolated" in item.keywords]
+    isolated = [item for item in items if "live" not in item.keywords and "isolated" in item.keywords]
     if live and isolated:
         raise pytest.UsageError(
             "Live-API tests and isolated storage tests were collected in the "
             "same pytest process. Run them separately, e.g. "
             "'pytest unittest/test_segment.py ...' and "
             "'pytest unittest/test_cosmos_durability.py ...'."
+        )
+    isolated_files = {item.location[0] for item in isolated}
+    if len(isolated_files) > 1:
+        raise pytest.UsageError(
+            "Isolated storage tests from multiple files were collected in the "
+            f"same pytest process ({len(isolated_files)} files). Each isolated "
+            "module rebinds NEBULONDB_HOME at import time, so run one file per "
+            "process, e.g. 'pytest unittest/test_cosmos_durability.py -q'."
         )

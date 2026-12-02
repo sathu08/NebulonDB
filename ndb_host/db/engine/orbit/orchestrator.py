@@ -43,6 +43,7 @@ from db.engine.utils import (
     FIELD_VECTOR,
     FIELD_TEXT,
     FIELD_LABEL,
+    platform_fsync,
 )
 from ndb_host.utils.time_utils import utc_now_iso
 
@@ -345,7 +346,7 @@ class NebulonOrbit:
             with open(tmp, "w") as f:
                 json.dump({"watermark": self._auto_id}, f)
                 f.flush()
-                os.fsync(f.fileno())
+                platform_fsync(f.fileno())
             os.replace(tmp, path)
             with contextlib.suppress(FileNotFoundError):
                 tmp.unlink(missing_ok=True)
@@ -381,7 +382,7 @@ class NebulonOrbit:
                 # Group commit: fsync only once per accumulated threshold,
                 # mirroring the Cosmos WAL (config WAL_FSYNC_INTERVAL).
                 if self._wal_bytes_since_fsync >= self._wal_fsync_interval:
-                    os.fsync(f.fileno())
+                    platform_fsync(f.fileno())
                     self._wal_bytes_since_fsync = 0
 
     def _wal_fsync(self) -> None:
@@ -395,7 +396,7 @@ class NebulonOrbit:
             if self._wal_bytes_since_fsync <= 0:
                 return
             with open(self.nova_wal_path, "a") as f:
-                os.fsync(f.fileno())
+                platform_fsync(f.fileno())
             self._wal_bytes_since_fsync = 0
 
     def _wal_clear(self) -> None:
@@ -1415,7 +1416,24 @@ class NebulonOrbit:
                 "embedding_device": embedding_device,
                 "flush_interval_s": self._flush_interval,
                 "wal_fsync_interval_b": self._wal_fsync_interval,
+                **self._quarantine_summary(),
             }
+
+    def _quarantine_summary(self) -> dict[str, Any]:
+        """P8-2: surface F-08 quarantine counts in stats (0 when clean)."""
+        try:
+            qdir = self._store.seg_dir.parent / "quarantine"
+            stamps = sorted(p for p in qdir.iterdir() if p.is_dir()) if qdir.is_dir() else []
+            total = 0
+            for stamp in stamps:
+                for blob in stamp.rglob("skipped_records.bin"):
+                    try:
+                        total += blob.stat().st_size
+                    except OSError:
+                        continue
+            return {"quarantine_stamps": len(stamps), "quarantine_bytes": total}
+        except OSError:
+            return {"quarantine_stamps": 0, "quarantine_bytes": 0}
 
     def flush(self) -> None:
         self.save(force=False)

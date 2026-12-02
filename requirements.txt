@@ -86,7 +86,6 @@ nvidia-nvtx==13.0.85
 orjson==3.11.9
 packaging==26.2
 pandas==2.3.3
-passlib==1.7.4
 peft==0.19.1
 pip==22.0.2
 platformdirs==4.10.0

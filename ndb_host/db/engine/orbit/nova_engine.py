@@ -24,6 +24,7 @@ from typing import Any
 from collections.abc import Sequence
 
 from .manifest import Manifest
+from db.engine.utils import platform_fsync
 from utils.logger import NebulonDBLogger
 
 from ndb_host.utils.models import load_data, save_data
@@ -133,7 +134,7 @@ class NovaEngine:
         try:
             save_data(cfg, tmp)
             with open(tmp, "rb") as f:
-                os.fsync(f.fileno())
+                platform_fsync(f.fileno())
             os.replace(tmp, self.nova_config_path)
         except Exception:
             logger.exception("Failed to persist index config to %s", self.nova_config_path)
@@ -452,7 +453,7 @@ class NovaEngine:
             try:
                 save_data(mapping_data, tmp_map)
                 with open(tmp_map, "rb") as f:
-                    os.fsync(f.fileno())
+                    platform_fsync(f.fileno())
                 os.replace(tmp_map, map_file)
             except Exception:
                 if tmp_map.exists():

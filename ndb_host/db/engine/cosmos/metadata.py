@@ -13,7 +13,7 @@ from typing import Any
 
 from utils.logger import NebulonDBLogger
 
-from db.engine.utils import encode_object, decode_object
+from db.engine.utils import encode_object, decode_object, platform_fsync
 
 
 # ==========================================================
@@ -32,7 +32,7 @@ def atomic_write(file_path: Path, data_bytes: bytes) -> None:
     with temp_path.open("wb") as f:
         f.write(data_bytes)
         f.flush()
-        os.fsync(f.fileno())
+        platform_fsync(f.fileno())
     os.replace(temp_path, file_path)
 
 
@@ -74,7 +74,7 @@ def save_meta(meta_file: Path, meta: dict[str, Any]) -> None:
     atomic_write(meta_file, data)
 
     fd = os.open(str(meta_file.parent), os.O_RDONLY)
-    os.fsync(fd)
+    platform_fsync(fd)
     os.close(fd)
 
 
@@ -106,7 +106,7 @@ def save_manifest(manifest_file: Path, manifest: list[str]) -> None:
     data = encode_object(manifest)
     atomic_write(manifest_file, data)
     fd = os.open(str(manifest_file.parent), os.O_RDONLY)
-    os.fsync(fd)
+    platform_fsync(fd)
     os.close(fd)
 
 def save_manifest_and_meta(manifest_file: Path, meta_file: Path,
@@ -130,8 +130,8 @@ def save_manifest_and_meta(manifest_file: Path, meta_file: Path,
         ft.write(encode_object(meta))
         fm.flush()
         ft.flush()
-        os.fsync(fm.fileno())
-        os.fsync(ft.fileno())
+        platform_fsync(fm.fileno())
+        platform_fsync(ft.fileno())
 
     # Rename both (not fully atomic, but if one fails, recovery will detect inconsistency)
     os.replace(manifest_tmp, manifest_file)
@@ -139,5 +139,5 @@ def save_manifest_and_meta(manifest_file: Path, meta_file: Path,
 
     # Durability: fsync the parent directory
     fd = os.open(str(manifest_file.parent), os.O_RDONLY)
-    os.fsync(fd)
+    platform_fsync(fd)
     os.close(fd)

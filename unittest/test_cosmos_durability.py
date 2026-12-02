@@ -224,15 +224,37 @@ def test_compaction_crash_before_cleanup_keeps_all_records(tmp_path, monkeypatch
 # WAL durability modes (process / batch / per_ack)
 # ---------------------------------------------------------------------------
 
+def _patch_platform_fsync(monkeypatch, wrapper) -> None:
+    """Route every engine-level durability sync through *wrapper*.
+
+    B2: the engine calls ``platform_fsync`` (F_FULLFSYNC on macOS), not
+    ``os.fsync`` directly, so failure-injection and call-counting must patch
+    the names bound in each consumer module. ``monkeypatch`` reverts all of
+    these automatically at test end.
+    """
+    import db.engine.cosmos.index as idx_mod
+    import db.engine.cosmos.metadata as meta_mod
+    import db.engine.cosmos.segment_writer as sw_mod
+    import db.engine.cosmos.store as store_mod
+    import db.engine.cosmos.wal as wal_mod
+
+    for mod in (store_mod, wal_mod, sw_mod, idx_mod, meta_mod):
+        if hasattr(mod, "platform_fsync"):
+            monkeypatch.setattr(mod, "platform_fsync", wrapper)
+
+
 def _count_fsyncs(monkeypatch) -> list[int]:
     calls: list[int] = []
-    real = os.fsync
+    from db.engine.utils import durability as durability_mod
 
-    def _counting(fd):
+    real = durability_mod.platform_fsync
+
+    def _counting(target):
+        fd = target.fileno() if hasattr(target, "fileno") else target
         calls.append(fd)
-        return real(fd)
+        return real(target)
 
-    monkeypatch.setattr(os, "fsync", _counting)
+    _patch_platform_fsync(monkeypatch, _counting)
     return calls
 
 
@@ -315,12 +337,11 @@ def test_batch_mode_large_write_fsyncs_once(tmp_path, monkeypatch):
 def test_per_ack_fsync_failure_does_not_acknowledge(tmp_path, monkeypatch):
     store = _open(tmp_path)
     _set_mode(store, "per_ack")
-    real_fsync = os.fsync
 
-    def _fail(fd):
+    def _fail(target):
         raise OSError("simulated disk failure")
 
-    monkeypatch.setattr(os, "fsync", _fail)
+    _patch_platform_fsync(monkeypatch, _fail)
 
     with pytest.raises(WalDurabilityError):
         store.insert("_main", {"text": "unacked"})
@@ -330,29 +351,57 @@ def test_per_ack_fsync_failure_does_not_acknowledge(tmp_path, monkeypatch):
     assert store.read_all(segment="_main") == []
     assert store.wal_stats()["failed"] is True
 
-    monkeypatch.setattr(os, "fsync", real_fsync)
     # The store must stay read-only until restart after a WAL failure.
     with pytest.raises(WalDurabilityError):
         store.insert("_main", {"text": "after-failure"})
+    # Undo the failure injection so teardown (manifest/meta sync) can run.
+    monkeypatch.undo()
     store.close()
 
 
 def test_batch_fsync_failure_does_not_acknowledge_bulk(tmp_path, monkeypatch):
     store = _open(tmp_path)
     _set_mode(store, "batch")
-    real_fsync = os.fsync
 
-    def _fail(fd):
+    def _fail(target):
         raise OSError("simulated disk failure")
 
-    monkeypatch.setattr(os, "fsync", _fail)
+    _patch_platform_fsync(monkeypatch, _fail)
 
     with pytest.raises(WalDurabilityError):
         store.insert_many("_main", [{"text": f"bulk-{i}"} for i in range(5)])
 
     assert store.read_all(segment="_main") == []
 
-    monkeypatch.setattr(os, "fsync", real_fsync)
+    # Undo the failure injection so teardown (manifest/meta sync) can run.
+    monkeypatch.undo()
+    store.close()
+
+
+def test_compaction_preserves_skipped_record_bytes(tmp_path):
+    """F-08/N-07: a merge with some corrupt records keeps 9/10 live rows and
+    preserves the bad record's raw bytes under quarantine/ instead of
+    silently dropping them."""
+    store = _open(tmp_path)
+    for i in range(5):
+        store.insert("_main", {"text": f"alpha record {i}"})
+    store._flush(force=True)
+    for i in range(5):
+        store.insert("_main", {"text": f"beta record {i}"})
+    store._flush(force=True)
+    segs = sorted(p.name for p in store.seg_dir.glob("seg_*.ndb"))
+    assert len(segs) == 2
+
+    victim = store.seg_dir / segs[0]
+    raw = bytearray(victim.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF
+    victim.write_bytes(bytes(raw))
+
+    store._compact(segs)
+
+    assert len(store.read_all(segment="_main")) == 9
+    blobs = sorted((store.seg_dir.parent / "quarantine").rglob("skipped_records.bin"))
+    assert blobs and blobs[0].stat().st_size > 0
     store.close()
 
 

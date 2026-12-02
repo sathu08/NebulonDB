@@ -18,7 +18,7 @@ from typing import Any
 
 from utils.logger import NebulonDBLogger
 
-from db.engine.utils import decode_object
+from db.engine.utils import decode_object, platform_fsync
 
 
 # ==========================================================
@@ -40,7 +40,7 @@ def write_wal_record(
 ) -> int:
     """Append a length-prefixed, CRC-checked record to the open WAL handle.
 
-    The userspace buffer is always flushed, but ``os.fsync`` is only issued
+    The userspace buffer is always flushed, but ``platform_fsync`` is only issued
     once *fsync_interval* bytes have accumulated (group commit). Returns the
     updated byte counter so the caller can track it across calls.
     """
@@ -53,7 +53,7 @@ def write_wal_record(
         wal_handle.flush()
         bytes_since_fsync += 8 + len(record_bytes)
         if bytes_since_fsync >= fsync_interval:
-            os.fsync(wal_handle.fileno())
+            platform_fsync(wal_handle.fileno())
             bytes_since_fsync = 0
     return bytes_since_fsync
 
@@ -83,7 +83,7 @@ def write_wal_records_batch(
         wal_handle.flush()
         bytes_since_fsync += len(buf)
         if bytes_since_fsync >= fsync_interval:
-            os.fsync(wal_handle.fileno())
+            platform_fsync(wal_handle.fileno())
             bytes_since_fsync = 0
     return bytes_since_fsync
 
@@ -242,7 +242,7 @@ def checkpoint_wal(
             wal_handle.seek(0)
             wal_handle.truncate(0)
             wal_handle.flush()
-            os.fsync(wal_handle.fileno())
+            platform_fsync(wal_handle.fileno())
         return wal_handle
 
     tmp_path = wal_file.with_name(wal_file.name + ".tmp")
@@ -253,13 +253,13 @@ def checkpoint_wal(
             f.write(struct.pack("<I", len(rec_bytes)))
             f.write(rec_bytes)
         f.flush()
-        os.fsync(f.fileno())
+        platform_fsync(f.fileno())
 
     os.replace(tmp_path, wal_file)
     # Durably commit the rename so a crash can't resurrect the old WAL.
     fd = os.open(str(wal_file.parent), os.O_RDONLY)
     try:
-        os.fsync(fd)
+        platform_fsync(fd)
     finally:
         os.close(fd)
     if wal_handle:

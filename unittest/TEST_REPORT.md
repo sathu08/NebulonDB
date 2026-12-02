@@ -1,9 +1,40 @@
 # NebulonDB API Test Report
 
+> **Historical record (2026-08-06).** Credentials below were rotated on
+> 2026-11-24 (default password redacted); paths reference the original dev
+> machine. Current results live in §0 below; the Planning Repo validation
+> report (§7/§0.1–§0.5) is the authoritative status. Live suites now take
+> credentials from `NEBULONDB_USERNAME`/`NEBULONDB_PASSWORD` (see `conftest.py`).
+
+## 0. Current status (2026-12-02)
+
+| Suite | File | Tests | Mode |
+|-------|------|-------|------|
+| auth | `test_auth.py` | 8 | live |
+| system | `test_system.py` | 4 | live |
+| rbac (F-01–F-03) | `test_rbac.py` | 10 | live |
+| corpus | `test_corpus.py` | 30 | live |
+| segment | `test_segment.py` | 35 | live |
+| **live core total** | | **87** | |
+| durability (incl. quarantine-blob) | `test_cosmos_durability.py` | 24 | isolated |
+| server config | `test_server_config.py` | 8 | isolated |
+| bulk client | `test_bulk_client.py` | 4 | isolated |
+| security cache | `test_security_cache.py` | 6 | isolated |
+| powerloss oracle | `test_powerloss_oracle.py` | 13 | isolated |
+| powerloss scheduler | `test_powerloss_scheduler.py` | 9 | isolated |
+| **isolated total** | | **64** | |
+
+How to run (one isolated file per process — `conftest.py` enforces this):
+```bash
+NEBULONDB_USERNAME=<admin> NEBULONDB_PASSWORD=<pw> bash unittest/run_live_snapshot.sh -q   # live core vs snapshot copy (P7-1)
+.venv/bin/python -m pytest unittest/test_cosmos_durability.py -q   # isolated, repeat per file
+```
+`run_live_snapshot.sh` boots a second server on `:9697` from a snapshot home, so test data never lands in live `Storage/`.
+
 **Date:** 2026-08-06 (fourth run — post compaction-fix verification)
 **Test target:** `ndb_host/api/routes/` — `auth.py`, `system.py`, `corpus.py`, `segment.py`
 **Live API:** `http://127.0.0.1:6969/api/NebulonDB`
-**Authentication:** HTTP Basic — `sathya` / `sathya`
+**Authentication:** HTTP Basic — `sathya` / `[redacted — default rotated 2026-11-24]`
 **Runner:** `pytest` (venv: `/home/sathyaprakash/venv`), `requests`
 **Report location:** `/home/sathyaprakash/CodeBase/tests/unittest/`
 
@@ -39,8 +70,9 @@ All four previously-documented failures in `test_segment.py` are now **FIXED**:
 
 ## 2. Credential finding
 
-The stored bcrypt hash for user `sathya` verifies against password `sathya`. All tests
-use `sathya` / `sathya` (role `super_user`). The password `sathay` mentioned in the
+The stored bcrypt hash for user `sathya` verified against the then-default
+password ([redacted — rotated 2026-11-24]). All tests used that default
+credential (role `super_user`). The password `sathay` mentioned in the
 original notes is invalid.
 
 ---

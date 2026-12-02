@@ -59,13 +59,19 @@ def test_register_new_user(client):
 
 
 def test_register_duplicate_user(client):
+    uname = f"u_{unique_suffix()}"
+    r1 = client.post(f"{BASE_URL}/auth/register", auth=AUTH, timeout=30,
+                     json={"username": uname, "password": "testpass123", "user_role": "user"})
+    assert r1.status_code == 201
     r = client.post(f"{BASE_URL}/auth/register", auth=AUTH, timeout=30,
-                    json={"username": "sathya", "password": "testpass123", "user_role": "user"})
+                    json={"username": uname, "password": "testpass123", "user_role": "user"})
     body = r.json()
     # L-01: duplicates report 409 (was 201 before the fix).
     assert r.status_code == 409
     assert body["success"] is False
     assert "already exists" in body["message"].lower()
+    client.post(f"{BASE_URL}/auth/delete_user", auth=AUTH, timeout=30,
+                json={"username": uname})
 
 
 def test_register_short_password(client):

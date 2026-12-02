@@ -1,10 +1,12 @@
 # NebulonDB API Test Report — Mismap Fix Verification Run
 
+> **Historical record (2026-08-06).** Default credentials redacted (rotated 2026-11-24); paths reference the original dev machine. See `TEST_REPORT.md` §0 for current tallies.
+
 **Date:** 2026-08-06
 **Purpose:** Verification run after fixing the mismapped system route and response-shape mismatch.
 **Test target:** `ndb_host/api/routes/` — `auth.py`, `system.py`, `corpus.py`, `segment.py`
 **Live API:** `http://127.0.0.1:6969/api/NebulonDB`
-**Authentication:** HTTP Basic — `sathya` / `sathya` (from `conftest.py`)
+**Authentication:** HTTP Basic — `sathya` / `[redacted — default rotated 2026-11-24]` (from `conftest.py`)
 **Runner:** `pytest` (venv `/home/sathyaprakash/venv`), `requests`
 **Changes applied:** server `system.py` prefix fix (by user) + `test_system.py` updated to read `body["server"]`
 

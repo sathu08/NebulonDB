@@ -4,9 +4,14 @@
 It uses the standard INI format; section and key names are case-insensitive. Every
 option below is read at startup by `NDBConfig` (`ndb_host/db/ndb_settings.py`).
 
-> Missing optional keys fall back to the documented defaults. Two values are
-> **required**: `nebulondb_home` (`[paths]`) and `nebulondb_master_key`
-> (`[environment]` — auto-generated with a warning if absent).
+> Missing optional keys fall back to the documented defaults. One value is
+> **required**: `nebulondb_home` (`[paths]`).
+>
+> Removed 2026-12-01: `[environment]` (`nebulondb_master_key`,
+> `nebulondb_keyring_*`) — the key was dead code. `NDBCryptoManager` /
+> `NDBSafeLocker` had zero callers; nothing ever encrypted with the key (the
+> user store was always plaintext Cosmos + bcrypt hashes). Existing files may
+> still contain the section; it is ignored.
 
 ---
 
@@ -16,21 +21,13 @@ option below is read at startup by `NDBConfig` (`ndb_host/db/ndb_settings.py`).
 |-----|------|---------|-------------|
 | `nebulondb_home` | str | — (required) | NDB installation root. All storage/log/web paths resolve from here. Overridable via the `NEBULONDB_HOME` environment variable. |
 
-## [environment]
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `nebulondb_master_key` | str | — (required) | Fernet master key used by `NDBCryptoManager` to protect on-disk secrets. If missing, a new one is generated and written back with a warning. |
-| `nebulondb_keyring_enabled` | bool | `false` | Store the master key in the OS keyring instead of the config file. |
-| `nebulondb_keyring_service` | str | `nebulondb-auth-service` | Keyring service name used when keyring is enabled. |
-
 ## [llm]
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `nebulondb_embedding_model` | str | `sentence-transformers/all-MiniLM-L6-v2` | HuggingFace repo id of the **Nova** embedding model. First use downloads it into the model cache dir. |
 | `nebulondb_cross_encoder_model` | str | `cross-encoder/ms-marco-MiniLM-L-6-v2` | **Mesh/rerank** cross-encoder used by hybrid ranking. Lazy-loaded — only loaded on the first rerank. |
-| `nebulondb_model_cache_dir` | str | platform user cache dir | Directory for HuggingFace model snapshots. Auto-created and written back if missing. |
+| `nebulondb_model_cache_dir` | str | platform user cache dir | Directory for HuggingFace model snapshots. `~`/`$VARS` expanded; missing/stale path (e.g. `/home/<other-user>/...`) migrates one-time to the platform cache dir and is written back; `NEBULONDB_MODEL_CACHE_DIR` env overrides. |
 | `nebulondb_embedding_batch_size` | int | `16` | Embedding encode batch size. Auto-tuned at startup by `get_auto_batch_size`. |
 | `nebulondb_cross_encoder_batch_size` | int | `8` | Cross-encoder predict batch size. |
 | `nebulondb_embedding_model_device` | str | `cpu` | Device for the embedding model (`cpu` / `cuda`). |
@@ -124,7 +121,7 @@ Weights should sum to 1.0.
 | Variable | Effect |
 |----------|--------|
 | `NEBULONDB_HOME` | Overrides `nebulondb_home` at load time (written back only if different). |
-| `NEBULONDB_MASTER_KEY` | Overrides the master key; otherwise the configured (or generated) one is used. |
+| `NEBULONDB_MODEL_CACHE_DIR` | Overrides the model cache dir (preferred over editing the file). |
 
 ## Default `nebulondb.cfg`
 

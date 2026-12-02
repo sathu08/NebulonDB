@@ -18,10 +18,10 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from db.engine.utils import BloomFilter, IndexEntry
+from db.engine.utils import BloomFilter, IndexEntry, platform_fsync
 from utils.logger import NebulonDBLogger
 
-from db.engine.utils import decode_object
+from db.engine.utils import decode_object, platform_fsync
 
 
 # ==========================================================
@@ -119,11 +119,11 @@ def write_segment(
                 offsets.append((rec_id, offset, version))
 
         f.flush()
-        os.fsync(f.fileno())
+        platform_fsync(f.fileno())
 
     os.replace(temp_path, seg_path)
     fd = os.open(str(seg_path.parent), os.O_RDONLY)
-    os.fsync(fd)
+    platform_fsync(fd)
     os.close(fd)
 
     # ── Update index and caches ───────────────────────────────
@@ -229,11 +229,11 @@ def write_segment_streaming(
             index_entries.append((rec_id, seg_id, offset, version))
 
         out.flush()
-        os.fsync(out.fileno())
+        platform_fsync(out.fileno())
 
     os.replace(temp_path, seg_path)
     fd = os.open(str(seg_path.parent), os.O_RDONLY)
-    os.fsync(fd)
+    platform_fsync(fd)
     os.close(fd)
 
     # ── Cache updates ─────────────────────────────────────────
@@ -291,7 +291,7 @@ def flush(
             wal_handle.seek(0)
             wal_handle.truncate(0)
             wal_handle.flush()
-            os.fsync(wal_handle.fileno())
+            platform_fsync(wal_handle.fileno())
         return True
 
     records = list(memtable.values())
@@ -321,7 +321,7 @@ def flush(
             wal_handle.seek(0)
             wal_handle.truncate(0)
             wal_handle.flush()
-            os.fsync(wal_handle.fileno())
+            platform_fsync(wal_handle.fileno())
         except Exception as e:
             # The segment + manifest are durable, so the data is safe. The WAL
             # may still hold the same rows; recovery prunes those duplicates.

@@ -17,7 +17,6 @@ dependencies = [
     "pydantic>=2.0,<3.0",
 
     # === Security ===
-    "passlib[bcrypt]>=1.7.4,<2.0",
     "bcrypt>=3.2,<4.1",
     "cryptography>=42.0,<44.0",
     "keyrings.alt>=5.0,<6.0",

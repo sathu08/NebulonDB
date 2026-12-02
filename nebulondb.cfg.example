@@ -1,11 +1,6 @@
 [paths]
 nebulondb_home = /home/YOUR_USER/Codebase/NebulonDB
 
-[environment]
-nebulondb_master_key = REPLACE_WITH_GENERATED_KEY
-nebulondb_keyring_enabled = False
-nebulondb_keyring_service = nebulondb-auth-service
-
 [llm]
 nebulondb_embedding_model = sentence-transformers/all-MiniLM-L6-v2
 nebulondb_cross_encoder_model = cross-encoder/ms-marco-MiniLM-L-6-v2

@@ -15,12 +15,12 @@ import struct
 
 from pathlib import Path
 
-from db.engine.utils import BloomFilter, IndexEntry
+from db.engine.utils import BloomFilter, IndexEntry, platform_fsync
 from utils.logger import NebulonDBLogger
 
 from db.engine.cosmos.compactor import corpus_name_for
 
-from db.engine.utils import decode_object
+from db.engine.utils import decode_object, platform_fsync
 
 
 # ==========================================================
@@ -117,7 +117,7 @@ def append_index_entries(
         for rec_id, seg_id, offset, version in entries:
             f.write(struct.pack(index_entry_format, rec_id, seg_id, offset, version))
         f.flush()
-        os.fsync(f.fileno())
+        platform_fsync(f.fileno())
 
 
 # ==========================================================
@@ -137,7 +137,7 @@ def rewrite_index_from_latest(
                 rec_id, entry.segment_id, entry.offset, entry.version,
             ))
         f.flush()
-        os.fsync(f.fileno())
+        platform_fsync(f.fileno())
     logger.debug(f"Index rewritten with {len(latest)} entries.")
 
 
@@ -230,7 +230,7 @@ def rebuild_index_from_all_segments(
                 rec_id, entry.segment_id, entry.offset, entry.version,
             ))
         idx_f.flush()
-        os.fsync(idx_f.fileno())
+        platform_fsync(idx_f.fileno())
 
     logger.info(f"[{corpus_name_for(seg_dir)}] Index rebuilt with "
                 f"{len(latest_per_id)} live records, skipped {skipped_records} bad")

@@ -24,7 +24,7 @@ from pathlib import Path
 from collections import OrderedDict
 from typing import Any
 
-from db.engine.utils import DatabaseConfig, BloomFilter, IndexEntry
+from db.engine.utils import DatabaseConfig, BloomFilter, IndexEntry, platform_fsync
 from utils.logger import NebulonDBLogger
 
 # ── submodules ──────────────────────────────────────────────
@@ -302,7 +302,7 @@ class NebulonCosmos:
         started = time.monotonic()
         try:
             self.wal_handle.flush()
-            os.fsync(self.wal_handle.fileno())
+            platform_fsync(self.wal_handle.fileno())
         except Exception as exc:
             self._mark_wal_failed()
             raise WalDurabilityError(f"WAL fsync failed: {exc}") from exc
@@ -317,7 +317,7 @@ class NebulonCosmos:
             self.wal_handle.seek(0)
             self.wal_handle.truncate(0)
             self.wal_handle.flush()
-            os.fsync(self.wal_handle.fileno())
+            platform_fsync(self.wal_handle.fileno())
             self._wal_bytes_since_fsync = 0
         except Exception as e:
             logger.error(f"Could not truncate fully-persisted WAL: {e}")
@@ -1019,7 +1019,7 @@ class NebulonCosmos:
         except OSError:
             return
         try:
-            os.fsync(fd)
+            platform_fsync(fd)
         finally:
             os.close(fd)
 

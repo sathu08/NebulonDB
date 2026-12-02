@@ -19,9 +19,6 @@ except ImportError:
     _bcrypt = None
     _HAS_BCRYPT = False
 
-from passlib.context import CryptContext
-
-from utils.models import AuthenticationConfig
 from utils.logger import NebulonDBLogger
 
 
@@ -31,21 +28,15 @@ from utils.logger import NebulonDBLogger
 
 logger = NebulonDBLogger().get_logger()
 
-# ==========================================================
-#        Security Context
-# ==========================================================
-
-password_context = CryptContext(
-    schemes=AuthenticationConfig.PASSWORD_HASH_SCHEMES,
-    deprecated=AuthenticationConfig.PASSWORD_HASH_DEPRECATED
-)
+# L-05: passlib (unmaintained since 2020) removed. All stored hashes use the
+# "bcrypt" scheme ($2*), verified and created directly with ``bcrypt``.
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
-    Verify a plain password against a hashed password.
+    Verify a plain password against a bcrypt hash.
 
-    L-05: prefers maintained ``bcrypt`` directly; falls back to ``passlib``
-    so hashes created either way stay verifiable during migration.
+    L-05: ``bcrypt`` is used directly (passlib removed). Only ``$2*`` hashes
+    exist; anything else fails closed.
 
     Args:
         plain_password: Plain text password to verify
@@ -54,25 +45,24 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Returns:
         bool: True if password matches, False otherwise
     """
-    if _HAS_BCRYPT and isinstance(hashed_password, str) and hashed_password.startswith("$2"):
-        try:
-            return _bcrypt.checkpw(
-                plain_password.encode("utf-8"), hashed_password.encode("utf-8")
-            )
-        except Exception as e:
-            logger.error(f"Password verification error: {e}")
-            return False
+    if not _HAS_BCRYPT:
+        logger.error("Password verification error: bcrypt is not installed")
+        return False
+    if not isinstance(hashed_password, str) or not hashed_password.startswith("$2"):
+        logger.error("Password verification error: unsupported hash format")
+        return False
     try:
-        return password_context.verify(plain_password, hashed_password)
+        return _bcrypt.checkpw(
+            plain_password.encode("utf-8"), hashed_password.encode("utf-8")
+        )
     except Exception as e:
         logger.error(f"Password verification error: {e}")
         return False
 
 def hash_password(password: str) -> str:
-    """
-    Hash a plain text password using bcrypt.
+    """Hash a plain text password with bcrypt.
 
-    L-05: prefers maintained ``bcrypt`` directly; falls back to ``passlib``.
+    L-05: ``bcrypt`` is used directly (passlib removed).
 
     Args:
         password: Plain text password to hash
@@ -83,14 +73,10 @@ def hash_password(password: str) -> str:
     Raises:
         ValueError: If password hashing fails
     """
-    if _HAS_BCRYPT:
-        try:
-            return _bcrypt.hashpw(password.encode("utf-8"), _bcrypt.gensalt()).decode("utf-8")
-        except Exception as e:
-            logger.error(f"Password hashing error: {e}")
-            raise ValueError("Password hashing failed") from e
+    if not _HAS_BCRYPT:
+        raise ValueError("Password hashing failed: bcrypt is not installed")
     try:
-        return password_context.hash(password)
+        return _bcrypt.hashpw(password.encode("utf-8"), _bcrypt.gensalt()).decode("utf-8")
     except Exception as e:
         logger.error(f"Password hashing error: {e}")
         raise ValueError("Password hashing failed") from e
